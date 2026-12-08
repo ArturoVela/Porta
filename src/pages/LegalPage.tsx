@@ -4,7 +4,7 @@ import { useLocation } from "react-router";
 import { ContentLink } from "@/components/ContentLink";
 import { MarkdownBody } from "@/components/MarkdownBody";
 import { useContent } from "@/content/context";
-import { PRIVACY_POLICY_VERSION } from "@/lib/legal";
+import { CONTACT_PRIVACY_VERSION } from "@/lib/legal";
 
 export function LegalPage() {
   const { content, copy, locale } = useContent();
@@ -18,15 +18,15 @@ export function LegalPage() {
 ${name} administra este portafolio desde ${location}. Contacto para asuntos de privacidad: ${contact}. Esta política cubre el portafolio; las aplicaciones y sitios enlazados tienen sus propias políticas.
 
 ### Datos y finalidades
-- **Contacto:** nombre, correo y mensaje para atender tu consulta. Organización o proyecto es opcional. Se registran en Formspree y pueden recibirse en el correo del responsable.
+- **Contacto:** nombre, correo y mensaje para atender tu consulta y enviarte un correo automático de confirmación. Organización o proyecto es opcional. El envío, su fecha y la versión del consentimiento se guardan en el CRM privado del responsable en Cloudflare D1. Resend envía el aviso al responsable y la confirmación al correo indicado. El envío no habilita comunicaciones promocionales.
 - **Comentarios:** nombre o alias, texto, publicación, fecha y versión del consentimiento, almacenados en Cloudflare D1. Nombre, texto y fecha se muestran públicamente junto a la publicación.
-- **Seguridad:** Cloudflare recibe datos técnicos de conexión, como dirección IP, y señales del navegador para alojar el sitio, limitar abusos y verificar comentarios con Turnstile.
+- **Seguridad:** Cloudflare recibe datos técnicos de conexión, como dirección IP, y señales del navegador para alojar el sitio, limitar abusos y verificar formularios con Turnstile.
 - **Rendimiento:** el sitio publicado utiliza Cloudflare Web Analytics para métricas de navegación y rendimiento sin cookies de seguimiento.
 
 Los formularios requieren una autorización expresa, desmarcada por defecto. Si no proporcionas los campos obligatorios o no autorizas el tratamiento, no podrás enviar ese formulario; podrás seguir navegando. No se solicita información sensible ni autorización para publicidad.
 
 ### Proveedores y tratamiento internacional
-Formspree procesa los mensajes de contacto; Cloudflare presta alojamiento, almacenamiento, seguridad y métricas. Sus servicios pueden tratar datos fuera del Perú. La autorización del formulario comprende el tratamiento descrito por estos proveedores para la finalidad indicada, incluida esa transferencia. Consulta las políticas de [Formspree](https://formspree.io/legal/privacy-policy/) y [Cloudflare](https://www.cloudflare.com/privacypolicy/).
+Resend procesa la entrega de los correos de contacto y confirmación automática; Cloudflare presta alojamiento, almacenamiento, seguridad y métricas. Sus servicios pueden tratar datos fuera del Perú. La autorización del formulario comprende el tratamiento descrito por estos proveedores para la finalidad indicada, incluida esa transferencia. Consulta las políticas de [Resend](https://resend.com/legal/privacy-policy) y [Cloudflare](https://www.cloudflare.com/privacypolicy/).
 
 ### Conservación
 Los mensajes de contacto y los comentarios no tienen una caducidad automática configurada. Los comentarios permanecen almacenados mientras no se eliminen y pueden mostrarse mientras la publicación siga disponible. Puedes solicitar su eliminación o retirar tu consentimiento por correo. Los plazos de registros técnicos y copias de respaldo dependen también de los proveedores; retirar un comentario del sitio no elimina copias que otras personas hayan realizado.
@@ -75,15 +75,15 @@ Para consultas sobre el portafolio o sus contenidos, escribe a ${contact}. Las a
 ${name} operates this portfolio from ${location}. Privacy contact: ${contact}. This policy covers the portfolio; linked applications and websites have their own policies.
 
 ### Data and purposes
-- **Contact:** name, email and message to answer your inquiry. Organization or project is optional. Submissions are recorded by Formspree and may reach the controller's email.
+- **Contact:** name, email and message to answer your inquiry and send an automatic confirmation email. Organization or project is optional. The submission, its date and consent version are stored in the controller's private CRM on Cloudflare D1. Resend sends a notice to the controller and a confirmation to the email provided. Submitting the form does not authorize promotional messages.
 - **Comments:** name or alias, text, publication, date and consent version, stored in Cloudflare D1. Name, text and date are displayed publicly with the publication.
-- **Security:** Cloudflare receives technical connection data, including IP addresses and browser signals, to host the site, limit abuse and verify comments through Turnstile.
+- **Security:** Cloudflare receives technical connection data, including IP addresses and browser signals, to host the site, limit abuse and verify forms through Turnstile.
 - **Performance:** the published site uses Cloudflare Web Analytics for navigation and performance metrics without tracking cookies.
 
 Forms require explicit authorization, unchecked by default. Without mandatory fields or authorization, you cannot submit that form; browsing remains available. Sensitive information and advertising authorization are not requested.
 
 ### Providers and international processing
-Formspree processes contact messages; Cloudflare provides hosting, storage, security and metrics. Their services may process data outside Peru. Form authorization covers the described processing by these providers for the stated purpose, including this transfer. Read the [Formspree](https://formspree.io/legal/privacy-policy/) and [Cloudflare](https://www.cloudflare.com/privacypolicy/) policies.
+Resend processes contact and automatic confirmation emails; Cloudflare provides hosting, storage, security and metrics. Their services may process data outside Peru. Form authorization covers the described processing by these providers for the stated purpose, including this transfer. Read the [Resend](https://resend.com/legal/privacy-policy) and [Cloudflare](https://www.cloudflare.com/privacypolicy/) policies.
 
 ### Retention
 Contact messages and comments have no configured automatic expiration. Comments remain stored until deleted and may be displayed while their publication is available. You can request deletion or withdraw consent by email. Technical logs and backup retention also depend on providers; removing a comment cannot remove copies made by other people.
@@ -136,7 +136,7 @@ For questions about this portfolio or its content, email ${contact}. Updates wil
       <Stack gap="5" mb="10">
         <Heading as="h1" fontSize={{ base: "4xl", md: "6xl" }} letterSpacing="-.03em" lineHeight="1.05">{copy.legal.title}</Heading>
         <Text color="app.muted" fontSize="lg">{copy.legal.intro}</Text>
-        <Text color="app.muted" fontSize="sm">{copy.legal.updated}: <time dateTime={PRIVACY_POLICY_VERSION}>{new Intl.DateTimeFormat(locale === "en" ? "en-US" : "es-PE", { dateStyle: "long", timeZone: "America/Lima" }).format(new Date(`${PRIVACY_POLICY_VERSION}T12:00:00-05:00`))}</time></Text>
+        <Text color="app.muted" fontSize="sm">{copy.legal.updated}: <time dateTime={CONTACT_PRIVACY_VERSION}>{new Intl.DateTimeFormat(locale === "en" ? "en-US" : "es-PE", { dateStyle: "long", timeZone: "America/Lima" }).format(new Date(`${CONTACT_PRIVACY_VERSION}T12:00:00-05:00`))}</time></Text>
         <HStack as="nav" aria-label={copy.footer.legal} gap="2" flexWrap="wrap">
           {sections.map((section) => <ContentLink key={section.id} to={`/legal#${section.id}`} className="legal-section-link">{section.title}</ContentLink>)}
         </HStack>

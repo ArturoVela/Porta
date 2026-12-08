@@ -14,11 +14,12 @@
     "CANONICAL_ORIGIN": "https://velaarturo.com"
   },
   "secrets": {
-    "required": ["BRAIN_CONTENT_TOKEN"]
+    "required": ["BRAIN_CONTENT_TOKEN", "RESEND_API_KEY"]
   },
   "services": [
     { "binding": "BRAIN", "service": "secondbrain-web-staging", "remote": true }
   ],
+  "triggers": { "crons": ["* * * * *"] },
   "d1_databases": [
     {
       "binding": "DB",
@@ -48,11 +49,12 @@
         "CANONICAL_ORIGIN": "https://velaarturo-portfolio-staging.withered-hat-79c9.workers.dev"
       },
       "secrets": {
-        "required": ["BRAIN_CONTENT_TOKEN"]
+        "required": ["BRAIN_CONTENT_TOKEN", "RESEND_API_KEY"]
       },
       "services": [
         { "binding": "BRAIN", "service": "secondbrain-web-staging" }
       ],
+      "triggers": { "crons": ["* * * * *"] },
       "d1_databases": [
         {
           "binding": "DB",
@@ -77,11 +79,13 @@
         "CANONICAL_ORIGIN": "https://velaarturo.com"
       },
       "secrets": {
-        "required": ["BRAIN_CONTENT_TOKEN"]
+        "required": ["BRAIN_CONTENT_TOKEN", "RESEND_API_KEY", "TURNSTILE_SECRET_KEY"]
       },
       "services": [
-        { "binding": "BRAIN", "service": "secondbrain" }
+        { "binding": "BRAIN", "service": "secondbrain" },
+        { "binding": "CRM", "service": "vela-crm", "entrypoint": "PortfolioContactIngest" }
       ],
+      "triggers": { "crons": ["* * * * *"] },
       "d1_databases": [
         {
           "binding": "DB",

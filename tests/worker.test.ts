@@ -1,10 +1,14 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { readFileSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
 import { FALLBACK_ENVELOPE } from "@/content/fallback";
 import { FALLBACK_ENVELOPE_EN } from "@/content/fallback-en";
 import { withProjectCatalog } from "@/lib/projectCatalog";
-import { PRIVACY_POLICY_VERSION } from "@/lib/legal";
+import { CONTACT_PRIVACY_VERSION, PRIVACY_POLICY_VERSION } from "@/lib/legal";
 import { routePath } from "@/i18n";
 import worker, { isSameOrigin, metaForPath, normalizeLegacyPath, parseCommentPayload } from "../worker/index";
+import { parseContactPayload, renderContactAutoReplyEmail, renderContactOwnerEmail } from "../worker/contact";
+import { processContactOutbox } from "../worker/contact-outbox";
 
 function executionContext() {
   return { waitUntil: vi.fn(), passThroughOnException: vi.fn() } as unknown as ExecutionContext;
@@ -312,5 +316,123 @@ describe("SEO por ruta", () => {
     const meta = metaForPath("/proyectos/no-existe", FALLBACK_ENVELOPE.data, "https://velaarturo.com");
     expect(meta.status).toBe(404);
     expect(meta.noindex).toBe(true);
+  });
+});
+
+describe("contacto automático", () => {
+  it("valida payload y rechaza consentimiento ausente o saltos de línea en campos simples", () => {
+    expect(parseContactPayload({
+      name: "  Ada   Lovelace ",
+      email: "ADA@EXAMPLE.COM",
+      organization: "Analytical Engine",
+      message: "Necesito automatizar un flujo.",
+      locale: "en",
+      privacyConsent: CONTACT_PRIVACY_VERSION,
+    })).toEqual({
+      name: "Ada Lovelace",
+      email: "ada@example.com",
+      organization: "Analytical Engine",
+      message: "Necesito automatizar un flujo.",
+      locale: "en",
+      privacyConsent: CONTACT_PRIVACY_VERSION,
+      turnstileToken: "",
+    });
+    expect(parseContactPayload({ name: "Ada", email: "ada@example.com", message: "Hola", privacyConsent: "2020-01-01" })).toBeNull();
+    expect(parseContactPayload({ name: "Ada\r\nBcc: x@y.com", email: "ada@example.com", message: "Hola", privacyConsent: CONTACT_PRIVACY_VERSION })).toBeNull();
+    expect(parseContactPayload({ name: "Ada", email: "ada@example.com", organization: { $ne: null }, message: "Hola", privacyConsent: CONTACT_PRIVACY_VERSION })).toBeNull();
+  });
+
+  it("genera correo de respuesta en español con diseño CRM y firma de contacto, y aviso interno sin firma", () => {
+    const input = parseContactPayload({
+      name: "María <Pérez>",
+      email: "maria@example.com",
+      organization: "Cafetalera",
+      message: "Hola\nQuiero cotizar.",
+      locale: "en",
+      privacyConsent: CONTACT_PRIVACY_VERSION,
+    })!;
+    const reply = renderContactAutoReplyEmail(input);
+    expect(reply.subject).toBe("Recibimos tu mensaje · Arturo Vela");
+    expect(reply.html).toContain("#087187");
+    expect(reply.html).toContain("#925647");
+    expect(reply.html).toContain("https://firme-de-correo.vercel.app/Personal/img/email/Foto.jpg");
+    expect(reply.html).toContain("contacto@velaarturo.com");
+    expect(reply.html).toContain("Confirmación de contacto");
+    expect(reply.html).toContain("María &lt;Pérez&gt;");
+    expect(reply.html).not.toContain("María <Pérez>");
+
+    const owner = renderContactOwnerEmail(input);
+    expect(owner.subject).toContain("Nuevo contacto desde velaarturo.com");
+    expect(owner.html).toContain("Nuevo contacto");
+    expect(owner.html).not.toContain("Foto.jpg");
+  });
+
+  it("guarda antes de responder, entrega ambos correos y reintenta solo el CRM pendiente", async () => {
+    using sqlite = new DatabaseSync(":memory:");
+    sqlite.exec(readFileSync(new URL("../migrations/0003_contact_outbox.sql", import.meta.url), "utf8"));
+    const db = {
+      prepare: (sql: string) => ({
+        bind: (...args: Array<string | number>) => ({
+          first: async (column?: string) => {
+            const row = sqlite.prepare(sql).get(...args);
+            return column ? row?.[column] ?? null : row ?? null;
+          },
+          all: async () => ({ results: sqlite.prepare(sql).all(...args) }),
+          run: async () => sqlite.prepare(sql).run(...args),
+        }),
+      }),
+    };
+    const crm = vi.fn()
+      .mockRejectedValueOnce(new Error("temporarily unavailable"))
+      .mockResolvedValue(true);
+    const fetchMock = vi.fn(async (url: string, _: RequestInit) => url.includes("siteverify")
+      ? Response.json({ success: true, action: "portfolio_contact", hostname: "velaarturo.com" })
+      : Response.json({ id: "re_123" }));
+    vi.stubGlobal("fetch", fetchMock);
+    const outboxEnv = {
+      DB: db as unknown as D1Database,
+      CRM: { receive: crm },
+      RESEND_API_KEY: "re_test_key",
+      TURNSTILE_SECRET_KEY: "synthetic-only",
+      COMMENT_RATE_LIMITER: { limit: async () => ({ success: true }) },
+    };
+    const env = outboxEnv as unknown as Env;
+    const ctx = executionContext();
+    const id = crypto.randomUUID();
+    const submit = (message = "Quiero hablar sobre un sistema.") => worker.fetch(new Request("https://velaarturo.com/api/contact", {
+      method: "POST",
+      headers: { origin: "https://velaarturo.com", "content-type": "application/json", "idempotency-key": id },
+      body: JSON.stringify({
+        name: "Carlos Ruiz", email: "carlos@example.com", organization: "Taller Norte",
+        message, locale: "es", privacyConsent: CONTACT_PRIVACY_VERSION, turnstileToken: "synthetic-challenge",
+      }),
+    }) as never, env, ctx);
+    const wait = async () => {
+      await Promise.all(vi.mocked(ctx.waitUntil).mock.calls.map(([promise]) => promise));
+    };
+
+    const response = await submit();
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ data: { ok: true } });
+    expect(sqlite.prepare("SELECT payload FROM contact_outbox WHERE id = ?").get(id)?.payload).toContain("Taller Norte");
+    expect(sqlite.prepare("SELECT payload FROM contact_outbox WHERE id = ?").get(id)?.payload).not.toContain("synthetic-challenge");
+    await wait();
+    expect(crm).toHaveBeenCalledTimes(1);
+    expect(crm).toHaveBeenCalledWith(expect.objectContaining({ id, message: "Quiero hablar sobre un sistema.", privacyConsent: CONTACT_PRIVACY_VERSION }));
+    const emailCalls = fetchMock.mock.calls.filter(([url]) => url === "https://api.resend.com/emails");
+    expect(emailCalls.map(([, options]) => new Headers(options.headers).get("Idempotency-Key"))).toEqual([
+      "porta-contact-owner-" + id, "porta-contact-reply-" + id,
+    ]);
+    expect(JSON.parse(String(emailCalls[0][1].body))).toMatchObject({ to: ["dev@velaarturo.com"], reply_to: "carlos@example.com" });
+    expect(JSON.parse(String(emailCalls[1][1].body))).toMatchObject({ to: ["carlos@example.com"], subject: "Recibimos tu mensaje · Arturo Vela" });
+
+    expect((await submit()).status).toBe(200);
+    await wait();
+    expect((await submit("Mensaje distinto")).status).toBe(409);
+    sqlite.prepare("UPDATE contact_outbox SET next_attempt = 0").run();
+    await Promise.all([processContactOutbox(outboxEnv), processContactOutbox(outboxEnv, id)]);
+    expect(crm).toHaveBeenCalledTimes(2);
+    expect(fetchMock.mock.calls.filter(([url]) => url.includes("api.resend.com"))).toHaveLength(2);
+    expect(sqlite.prepare("SELECT pending, payload FROM contact_outbox WHERE id = ?").get(id)).toEqual({ pending: 0, payload: null });
   });
 });

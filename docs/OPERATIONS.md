@@ -7,7 +7,7 @@ Guía de contenido, bases de datos, privacidad y despliegue. Ejecuta los comando
 ## Información legal
 
 - `/es/legal` y `/en/legal` reúnen privacidad, cookies, condiciones de uso y el canal de derechos ARCO. El aviso cubre este portafolio; las aplicaciones enlazadas tienen sus propias políticas.
-- `PRIVACY_POLICY_VERSION`, en `src/lib/legal.ts`, es compartida por el aviso, los formularios y el Worker. El consentimiento empieza desmarcado; la API valida y guarda su versión en los comentarios nuevos.
+- `PRIVACY_POLICY_VERSION` identifica el consentimiento de comentarios y `CONTACT_PRIVACY_VERSION` el de consultas. Ambos empiezan desmarcados. Cada API valida y conserva la versión correspondiente.
 - Aplicar `migrations/0002_comment_privacy_consent.sql` antes de desplegar el Worker actualizado. Añade una columna nullable: conserva los comentarios existentes sin atribuirles consentimiento retroactivo. Los comandos `deploy:staging` y `deploy:production` ya aplican las migraciones antes del despliegue.
 - El aviso no acredita cumplimiento legal integral. Quedan por completar identidad y domicilio del responsable, fijar plazos de conservación y revisar el registro de bancos de datos y las obligaciones de los proveedores.
 
@@ -32,6 +32,12 @@ La importación histórica desde Neon es separada e idempotente. Requiere propor
 DATABASE_URL='…' pnpm comments:migrate:neon -- --env staging --dry-run
 DATABASE_URL='…' pnpm comments:migrate:neon -- --env production
 ```
+
+## Consultas en Vela CRM
+
+Publica primero Vela CRM con la migración `0010_portfolio_contacts.sql` y el entrypoint `PortfolioContactIngest`. Después publica Porta con `0003_contact_outbox.sql`, el Service Binding privado `CRM` y los secretos `TURNSTILE_SECRET_KEY` y `RESEND_API_KEY` de producción. Las consultas aparecen en **Ventas → Consultas del portafolio** para el propietario. En local y staging la cola no envía datos al CRM de producción.
+
+El cron de Porta reintenta entregas pendientes con el identificador original. Los correos tienen una ventana de reintento de hasta 23 horas para respetar la idempotencia de Resend. Los eventos `contact_delivery_pending`, `contact_email_retry_expired` y `contact_outbox_failed` registran identificador y destino lógico sin campos del formulario. Cuando terminan las entregas, Porta elimina el contenido de la cola y conserva el recibo de deduplicación hasta la limpieza de siete días.
 
 ## Integración de contenido con Second Brain
 

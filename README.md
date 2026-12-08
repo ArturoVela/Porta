@@ -17,7 +17,7 @@ Reúne productos, casos de estudio, experiencia y artículos en español e ingl�
 | Superficie | Función |
 | --- | --- |
 | Portada y proyectos | Productos destacados, catálogo y casos con capturas y galerías. |
-| Perfil y contacto | Experiencia, servicios y formulario con consentimiento. |
+| Perfil y contacto | Experiencia, servicios y formulario con consentimiento y entrega al CRM privado. |
 | Dev y tarjetero | Actividad de desarrollo, aplicaciones y accesos al ecosistema. |
 | Publicaciones | Artículos y comentarios protegidos con Turnstile. |
 | Idiomas y apariencia | Español e inglés, temas claro y oscuro y movimiento reducido. |
@@ -30,7 +30,9 @@ flowchart LR
     Browser["Navegador"] --> Porta["Porta Worker"]
     Porta <-->|Service Binding privado| Brain["Second Brain"]
     Porta --> Assets["React SPA y Static Assets"]
-    Porta --> Comments["D1 · comentarios"]
+    Porta --> Storage["D1 · comentarios y cola de contacto"]
+    Porta -->|Service Binding privado| CRM["Vela CRM"]
+    Porta --> Resend["Resend"]
     Brain --> Content["D1 · contenido"]
     Brain --> Media["R2 · medios"]
 ```
@@ -39,8 +41,8 @@ flowchart LR
 - Chakra UI 3 con tokens semánticos, tema claro/oscuro y Satoshi.
 - Workers Static Assets para bundles, fuentes y recursos propios.
 - Service Binding privado `BRAIN` para contenido publicado y medios de Second Brain.
-- D1 independiente para comentarios; Turnstile se valida en el Worker.
-- Formspree continúa atendiendo el formulario de contacto.
+- D1 almacena los comentarios y la cola de contacto. El Worker valida Turnstile.
+- Porta guarda las consultas antes de confirmar su recepción y envía en segundo plano la copia al CRM, el aviso interno y la confirmación por correo.
 
 El contenido público usa el contrato versionado en [`contracts/portfolio-v1.example.json`](contracts/portfolio-v1.example.json). Con el binding y el secreto configurados, Second Brain es la fuente de verdad: Porta sirve su manifiesto v1 o una copia válida obtenida previamente. El snapshot de `src/content/fallback.ts` queda reservado para desarrollo local o entornos sin la integración completa; un fallo de la integración configurada sin respaldo válido se expone como error y no se oculta con contenido bundled.
 
@@ -62,12 +64,13 @@ Variables privadas del Worker en `.dev.vars`:
 
 - `BRAIN_CONTENT_TOKEN`: secreto largo y aleatorio compartido únicamente con Second Brain.
 - `TURNSTILE_SECRET_KEY`: clave privada de Turnstile.
+- `RESEND_API_KEY`: clave privada para enviar el aviso interno y la confirmación de contacto.
 
 Variable pública de Vite en `.env.local`:
 
 - `VITE_TURNSTILE_SITE_KEY`: clave pública del widget de Turnstile.
 
-No se deben confirmar archivos `.dev.vars` ni `.env.local`. Los comentarios requieren D1 y las claves de Turnstile; el formulario de contacto utiliza Formspree.
+Mantén `.dev.vars` y `.env.local` fuera de Git. Los formularios usan D1 y Turnstile.
 
 ```sh
 pnpm types
@@ -98,13 +101,13 @@ Las pruebas cubren el contrato público, redirecciones, payloads de comentarios,
 | [`src/content/`](src/content/) | Proveedor de contenido y snapshots de respaldo. |
 | [`src/lib/`](src/lib/) | Contratos, rutas, idiomas y reglas de presentación. |
 | [`worker/`](worker/) | API, metadatos, redirecciones e integraciones del servidor. |
-| [`migrations/`](migrations/) | Esquema D1 de comentarios y consentimiento. |
+| [`migrations/`](migrations/) | Esquema D1 de comentarios, consentimiento y cola de contacto. |
 | [`tests/`](tests/) | Contratos y comportamiento de interfaz y Worker. |
 | [`docs/OPERATIONS.md`](docs/OPERATIONS.md) | Integración, migraciones, privacidad y despliegue por entorno. |
 
 ## Operación y documentación
 
-La [guía de operación](docs/OPERATIONS.md) conserva los procedimientos para Second Brain, D1, privacidad, importación histórica y despliegue. Los scripts `deploy:staging` y `deploy:production` aplican migraciones remotas y publican el Worker.
+La [guía de operación](docs/OPERATIONS.md) conserva los procedimientos para Second Brain, Vela CRM, D1, privacidad, importación histórica y despliegue. Los scripts `deploy:staging` y `deploy:production` aplican migraciones remotas y publican el Worker.
 
 La interfaz utiliza los tokens de [`src/theme.ts`](src/theme.ts) y los estilos de [`src/styles.css`](src/styles.css). Conserva esos patrones al añadir componentes. Las aplicaciones enlazadas tienen sus propias condiciones y configuración.
 

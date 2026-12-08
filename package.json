@@ -26,7 +26,6 @@
   "dependencies": {
     "@chakra-ui/react": "^3.37.0",
     "@emotion/react": "^11.14.0",
-    "@formspree/react": "^3.0.0",
     "@marsidev/react-turnstile": "^1.4.1",
     "lucide-react": "^0.562.0",
     "motion": "^14.0.0",

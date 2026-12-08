@@ -7,6 +7,8 @@ import { PRIVACY_POLICY_VERSION } from "../src/lib/legal";
 import { workCompanyForPath, workDescription } from "../src/lib/work";
 import { githubApi } from "./github";
 import { uptimeApi } from "./uptime";
+import { CONTACT_UUID, parseContactPayload } from "./contact";
+import { processContactOutbox, queueContact, type ContactCrm } from "./contact-outbox";
 import type { PortfolioEnvelope, PortfolioManifest, PublicComment } from "../src/types/content";
 
 const JSON_HEADERS = { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff" };
@@ -42,10 +44,10 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-async function readJson(request: Request) {
-  if (!(request.headers.get("content-type") ?? "").includes("application/json")) return null;
+async function readJson(request: Request, maxBytes = MAX_JSON_BYTES) {
+  if (request.headers.get("content-type")?.split(";", 1)[0].trim().toLowerCase() !== "application/json") return null;
   const declaredLength = Number(request.headers.get("content-length") ?? "0");
-  if (declaredLength > MAX_JSON_BYTES) return null;
+  if (declaredLength > maxBytes) return null;
   if (!request.body) return null;
   try {
     const reader = request.body.getReader();
@@ -55,7 +57,7 @@ async function readJson(request: Request) {
       const { done, value } = await reader.read();
       if (done) break;
       byteLength += value.byteLength;
-      if (byteLength > MAX_JSON_BYTES) {
+      if (byteLength > maxBytes) {
         await reader.cancel();
         return null;
       }
@@ -67,7 +69,7 @@ async function readJson(request: Request) {
       bytes.set(chunk, offset);
       offset += chunk.byteLength;
     }
-    const value: unknown = JSON.parse(new TextDecoder().decode(bytes));
+    const value: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
     return isRecord(value) ? value : null;
   } catch {
     return null;
@@ -165,7 +167,7 @@ async function listComments(request: Request, env: Env) {
   return json({ data });
 }
 
-async function verifyTurnstile(request: Request, env: Env, token: string) {
+async function verifyTurnstile(request: Request, env: Env, token: string, action?: string) {
   const secret = optionalString(env, "TURNSTILE_SECRET_KEY");
   if (!secret) return { configured: false, success: false };
   const body = new FormData();
@@ -173,10 +175,15 @@ async function verifyTurnstile(request: Request, env: Env, token: string) {
   body.set("response", token);
   const ip = request.headers.get("CF-Connecting-IP");
   if (ip) body.set("remoteip", ip);
-  const response = await fetch("https://challenges.cloudflare.com/turnstile/v0/siteverify", { method: "POST", body });
-  if (!response.ok) return { configured: true, success: false };
-  const result: unknown = await response.json();
-  return { configured: true, success: isRecord(result) && result.success === true };
+  try {
+    const response = await fetch("https://challenges.cloudflare.com/turnstile/v0/siteverify", { method: "POST", body, signal: AbortSignal.timeout(8_000), redirect: "error" });
+    const result: unknown = response.ok ? await response.json() : null;
+    const success = isRecord(result) && result.success === true &&
+      (!action || (result.action === action && result.hostname === new URL(request.url).hostname));
+    return { configured: true, success };
+  } catch {
+    return { configured: true, success: false };
+  }
 }
 
 async function createComment(request: Request, env: Env, ctx: ExecutionContext) {
@@ -195,6 +202,48 @@ async function createComment(request: Request, env: Env, ctx: ExecutionContext) 
   const comment: PublicComment = { id: crypto.randomUUID(), name: input.name, message: input.message, createdAt: new Date().toISOString() };
   await env.DB.prepare("INSERT INTO comments (id, publication_id, author_name, body, created_at, hidden_at, legacy_id, privacy_policy_version) VALUES (?, ?, ?, ?, ?, NULL, NULL, ?)").bind(comment.id, input.publicationId, input.name, input.message, comment.createdAt, input.privacyConsent).run();
   return json({ data: comment }, 201);
+}
+
+function contactEnv(env: Env) {
+  return env as Env & { CRM?: ContactCrm };
+}
+
+async function submitContact(request: Request, env: Env, ctx: ExecutionContext) {
+  if (!isSameOrigin(request)) return json({ error: "Origen no permitido" }, 403);
+  const input = parseContactPayload(await readJson(request, 32_768));
+  if (!input) return json({ error: "Revisa el nombre, correo, mensaje y la autorización de privacidad" }, 400);
+  const id = request.headers.get("Idempotency-Key") ?? crypto.randomUUID();
+  if (!CONTACT_UUID.test(id)) return json({ error: "Identificador de envío inválido" }, 400);
+
+  if (env.COMMENT_RATE_LIMITER?.limit) {
+    const rateKey = `contact:${request.headers.get("CF-Connecting-IP") ?? "local"}`;
+    const rate = await env.COMMENT_RATE_LIMITER.limit({ key: rateKey });
+    if (!rate.success) return json({ error: "Espera un momento antes de enviar otro mensaje" }, 429, { "retry-after": "60" });
+  }
+
+  const crm = contactEnv(env).CRM;
+  const turnstileConfigured = optionalString(env, "TURNSTILE_SECRET_KEY");
+  if (crm && !turnstileConfigured) return json({ error: "La verificación de seguridad no está disponible en este momento" }, 503);
+  if (turnstileConfigured) {
+    if (!input.turnstileToken) return json({ error: "Completa la verificación de seguridad" }, 400);
+    const verification = await verifyTurnstile(request, env, input.turnstileToken, "portfolio_contact");
+    if (!verification.success) return json({ error: "La verificación expiró o no es válida" }, 400);
+  }
+
+  try {
+    const notifyTo = optionalString(env, "CONTACT_NOTIFY_TO") ?? "dev@velaarturo.com";
+    const { turnstileToken: _, ...submission } = input;
+    if (!await queueContact(env.DB, id, submission, notifyTo, Boolean(crm))) {
+      return json({ error: "Este identificador de envío ya corresponde a otro mensaje" }, 409);
+    }
+    ctx.waitUntil(processContactOutbox(contactEnv(env), id).catch(() => {
+      console.error(JSON.stringify({ event: "contact_outbox_failed", id }));
+    }));
+    return json({ data: { ok: true } }, 200);
+  } catch {
+    console.error(JSON.stringify({ event: "contact_save_failed", id }));
+    return json({ error: "No se pudo guardar el mensaje en este momento" }, 503);
+  }
 }
 
 async function contentApi(url: URL, env: Env, ctx: ExecutionContext) {
@@ -366,7 +415,7 @@ async function html(request: Request, env: Env, ctx: ExecutionContext) {
   headers.set("x-frame-options", "DENY");
   headers.set("content-language", locale);
   if (url.hostname !== "localhost" && url.hostname !== "127.0.0.1") {
-    headers.set("content-security-policy", "default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'none'; form-action 'self' https://formspree.io; script-src 'self' https://challenges.cloudflare.com https://static.cloudflareinsights.com; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:; connect-src 'self' https://formspree.io https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com; upgrade-insecure-requests");
+    headers.set("content-security-policy", "default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'none'; form-action 'self'; script-src 'self' https://challenges.cloudflare.com https://static.cloudflareinsights.com; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:; connect-src 'self' https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com; upgrade-insecure-requests");
   }
   const shell = new Response(asset.body, { status: meta.status, headers });
   const canonical = new URL(meta.canonicalPath, env.CANONICAL_ORIGIN).href;
@@ -423,6 +472,7 @@ async function route(request: Request, env: Env, ctx: ExecutionContext) {
   if ((url.pathname === "/api/github" || url.pathname === "/api/github/contributions") && request.method === "GET") return githubApi(request, ctx);
   if (url.pathname === "/api/comments" && request.method === "GET") return listComments(request, env);
   if (url.pathname === "/api/comments" && request.method === "POST") return createComment(request, env, ctx);
+  if (url.pathname === "/api/contact" && request.method === "POST") return submitContact(request, env, ctx);
   if (url.pathname.startsWith("/api/content/") && request.method === "GET") return contentApi(url, env, ctx);
   if (url.pathname.startsWith("/api/")) return json({ error: "Ruta no encontrada" }, 404);
   if (url.pathname.startsWith("/media/") && request.method === "GET") return media(request, env, ctx, url.pathname);
@@ -433,6 +483,9 @@ async function route(request: Request, env: Env, ctx: ExecutionContext) {
 }
 
 export default {
+  async scheduled(_event, env) {
+    await processContactOutbox(contactEnv(env));
+  },
   async fetch(request, env, ctx) {
     try { return await route(request, env, ctx); }
     catch (error) {
