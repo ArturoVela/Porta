@@ -321,7 +321,7 @@ describe("SEO por ruta", () => {
 
 describe("contacto automático", () => {
   it("protege Siteverify con su propio límite y reserva el cupo de envíos para verificaciones válidas", async () => {
-    const verify = vi.fn(async () => Response.json({ success: false, "error-codes": ["timeout-or-duplicate"] }));
+    const verify = vi.fn(async (_url: string, _options: RequestInit) => Response.json({ success: false, "error-codes": ["timeout-or-duplicate"] }));
     vi.stubGlobal("fetch", verify);
     const attemptLimit = vi.fn(async () => ({ success: true })).mockResolvedValueOnce({ success: false });
     const sendLimit = vi.fn(async () => ({ success: false }));
@@ -349,8 +349,9 @@ describe("contacto automático", () => {
       expect(await rejected.json()).toMatchObject({ code: "verification_required" });
     }
     expect(sendLimit).not.toHaveBeenCalled();
+    expect(verify.mock.calls[0][1].body).toEqual(new URLSearchParams({ secret: "synthetic-only", response: "synthetic" }));
 
-    verify.mockResolvedValueOnce(Response.json({ success: false, "error-codes": ["invalid-input-secret"] }));
+    verify.mockResolvedValueOnce(Response.json({ success: false, "error-codes": ["invalid-input-secret"] }, { status: 400 }));
     const unavailable = await submit();
     expect(unavailable.status).toBe(503);
     expect(await unavailable.json()).toMatchObject({ code: "verification_unavailable" });

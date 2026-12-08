@@ -170,23 +170,24 @@ async function listComments(request: Request, env: Env) {
 async function verifyTurnstile(request: Request, env: Env, token: string, action?: string) {
   const secret = optionalString(env, "TURNSTILE_SECRET_KEY");
   if (!secret) return { configured: false, success: false };
-  const body = new FormData();
+  const body = new URLSearchParams();
   body.set("secret", secret);
   body.set("response", token);
   const ip = request.headers.get("CF-Connecting-IP");
   if (ip) body.set("remoteip", ip);
   try {
-    const response = await fetch("https://challenges.cloudflare.com/turnstile/v0/siteverify", { method: "POST", body, signal: AbortSignal.timeout(8_000), redirect: "error" });
-    const result: unknown = response.ok ? await response.json() : null;
-    if (!isRecord(result) || typeof result.success !== "boolean") return { configured: true, success: false, unavailable: true };
+    const response = await fetch("https://challenges.cloudflare.com/turnstile/v0/siteverify", { method: "POST", body, signal: AbortSignal.timeout(8_000), redirect: "manual" });
+    const result: unknown = await response.json().catch(() => null);
+    if (!isRecord(result) || typeof result.success !== "boolean") return { configured: true, success: false, failure: `http_${response.status}` };
     const codes: unknown = result["error-codes"];
-    if (Array.isArray(codes) && codes.some((code) => code === "internal-error" || code === "invalid-input-secret" || code === "missing-input-secret")) {
-      return { configured: true, success: false, unavailable: true };
+    const providerFailure = Array.isArray(codes) ? codes.find((code) => code === "internal-error" || code === "invalid-input-secret" || code === "missing-input-secret" || code === "bad-request") : undefined;
+    if (providerFailure || !response.ok) {
+      return { configured: true, success: false, failure: providerFailure ?? `http_${response.status}` };
     }
     const success = result.success && (!action || (result.action === action && result.hostname === new URL(request.url).hostname));
     return { configured: true, success };
-  } catch {
-    return { configured: true, success: false, unavailable: true };
+  } catch (error) {
+    return { configured: true, success: false, failure: error instanceof Error ? error.name : "network_error" };
   }
 }
 
@@ -231,8 +232,8 @@ async function submitContact(request: Request, env: Env, ctx: ExecutionContext) 
     if (!input.turnstileToken) return json({ error: "Completa la verificación de seguridad", code: "verification_required" }, 400);
     if (env.CONTACT_ATTEMPT_LIMITER && !(await env.CONTACT_ATTEMPT_LIMITER.limit({ key: rateKey })).success) return contactRateExceeded();
     const verification = await verifyTurnstile(request, env, input.turnstileToken, "portfolio_contact");
-    if (verification.unavailable) {
-      console.warn(JSON.stringify({ event: "contact_verification_unavailable" }));
+    if (verification.failure) {
+      console.warn(JSON.stringify({ event: "contact_verification_unavailable", reason: verification.failure }));
       return json({ error: "La verificación de seguridad no está disponible en este momento", code: "verification_unavailable" }, 503);
     }
     if (!verification.success) return json({ error: "La verificación expiró o no es válida", code: "verification_required" }, 400);
