@@ -178,11 +178,15 @@ async function verifyTurnstile(request: Request, env: Env, token: string, action
   try {
     const response = await fetch("https://challenges.cloudflare.com/turnstile/v0/siteverify", { method: "POST", body, signal: AbortSignal.timeout(8_000), redirect: "error" });
     const result: unknown = response.ok ? await response.json() : null;
-    const success = isRecord(result) && result.success === true &&
-      (!action || (result.action === action && result.hostname === new URL(request.url).hostname));
+    if (!isRecord(result) || typeof result.success !== "boolean") return { configured: true, success: false, unavailable: true };
+    const codes: unknown = result["error-codes"];
+    if (Array.isArray(codes) && codes.some((code) => code === "internal-error" || code === "invalid-input-secret" || code === "missing-input-secret")) {
+      return { configured: true, success: false, unavailable: true };
+    }
+    const success = result.success && (!action || (result.action === action && result.hostname === new URL(request.url).hostname));
     return { configured: true, success };
   } catch {
-    return { configured: true, success: false };
+    return { configured: true, success: false, unavailable: true };
   }
 }
 
@@ -208,6 +212,10 @@ function contactEnv(env: Env) {
   return env as Env & { CRM?: ContactCrm };
 }
 
+function contactRateExceeded() {
+  return json({ error: "Espera un minuto antes de volver a enviar" }, 429, { "retry-after": "60" });
+}
+
 async function submitContact(request: Request, env: Env, ctx: ExecutionContext) {
   if (!isSameOrigin(request)) return json({ error: "Origen no permitido" }, 403);
   const input = parseContactPayload(await readJson(request, 32_768));
@@ -215,19 +223,22 @@ async function submitContact(request: Request, env: Env, ctx: ExecutionContext) 
   const id = request.headers.get("Idempotency-Key") ?? crypto.randomUUID();
   if (!CONTACT_UUID.test(id)) return json({ error: "Identificador de envío inválido" }, 400);
 
-  if (env.COMMENT_RATE_LIMITER?.limit) {
-    const rateKey = `contact:${request.headers.get("CF-Connecting-IP") ?? "local"}`;
-    const rate = await env.COMMENT_RATE_LIMITER.limit({ key: rateKey });
-    if (!rate.success) return json({ error: "Espera un momento antes de enviar otro mensaje" }, 429, { "retry-after": "60" });
-  }
-
   const crm = contactEnv(env).CRM;
   const turnstileConfigured = optionalString(env, "TURNSTILE_SECRET_KEY");
-  if (crm && !turnstileConfigured) return json({ error: "La verificación de seguridad no está disponible en este momento" }, 503);
+  const rateKey = `contact:${request.headers.get("CF-Connecting-IP") ?? "local"}`;
+  if (crm && !turnstileConfigured) return json({ error: "La verificación de seguridad no está disponible en este momento", code: "verification_unavailable" }, 503);
   if (turnstileConfigured) {
-    if (!input.turnstileToken) return json({ error: "Completa la verificación de seguridad" }, 400);
+    if (!input.turnstileToken) return json({ error: "Completa la verificación de seguridad", code: "verification_required" }, 400);
+    if (env.CONTACT_ATTEMPT_LIMITER && !(await env.CONTACT_ATTEMPT_LIMITER.limit({ key: rateKey })).success) return contactRateExceeded();
     const verification = await verifyTurnstile(request, env, input.turnstileToken, "portfolio_contact");
-    if (!verification.success) return json({ error: "La verificación expiró o no es válida" }, 400);
+    if (verification.unavailable) {
+      console.warn(JSON.stringify({ event: "contact_verification_unavailable" }));
+      return json({ error: "La verificación de seguridad no está disponible en este momento", code: "verification_unavailable" }, 503);
+    }
+    if (!verification.success) return json({ error: "La verificación expiró o no es válida", code: "verification_required" }, 400);
+  }
+  if (env.COMMENT_RATE_LIMITER && !(await env.COMMENT_RATE_LIMITER.limit({ key: rateKey })).success) {
+    return contactRateExceeded();
   }
 
   try {

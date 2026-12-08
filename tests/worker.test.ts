@@ -320,6 +320,50 @@ describe("SEO por ruta", () => {
 });
 
 describe("contacto automático", () => {
+  it("protege Siteverify con su propio límite y reserva el cupo de envíos para verificaciones válidas", async () => {
+    const verify = vi.fn(async () => Response.json({ success: false, "error-codes": ["timeout-or-duplicate"] }));
+    vi.stubGlobal("fetch", verify);
+    const attemptLimit = vi.fn(async () => ({ success: true })).mockResolvedValueOnce({ success: false });
+    const sendLimit = vi.fn(async () => ({ success: false }));
+    const prepare = vi.fn();
+    const env = {
+      DB: { prepare },
+      TURNSTILE_SECRET_KEY: "synthetic-only",
+      CONTACT_ATTEMPT_LIMITER: { limit: attemptLimit },
+      COMMENT_RATE_LIMITER: { limit: sendLimit },
+    } as unknown as Env;
+    const submit = () => worker.fetch(new Request("https://velaarturo.com/api/contact", {
+      method: "POST",
+      headers: { origin: "https://velaarturo.com", "content-type": "application/json" },
+      body: JSON.stringify({ name: "Ada", email: "ada@example.test", message: "Consulta de prueba", locale: "es", privacyConsent: CONTACT_PRIVACY_VERSION, turnstileToken: "synthetic" }),
+    }) as never, env, executionContext());
+
+    const attemptBlocked = await submit();
+    expect(attemptBlocked.status).toBe(429);
+    expect(attemptBlocked.headers.get("retry-after")).toBe("60");
+    expect(verify).not.toHaveBeenCalled();
+
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const rejected = await submit();
+      expect(rejected.status).toBe(400);
+      expect(await rejected.json()).toMatchObject({ code: "verification_required" });
+    }
+    expect(sendLimit).not.toHaveBeenCalled();
+
+    verify.mockResolvedValueOnce(Response.json({ success: false, "error-codes": ["invalid-input-secret"] }));
+    const unavailable = await submit();
+    expect(unavailable.status).toBe(503);
+    expect(await unavailable.json()).toMatchObject({ code: "verification_unavailable" });
+    expect(sendLimit).not.toHaveBeenCalled();
+
+    verify.mockResolvedValueOnce(Response.json({ success: true, action: "portfolio_contact", hostname: "velaarturo.com" }));
+    const sendingBlocked = await submit();
+    expect(sendingBlocked.status).toBe(429);
+    expect(sendingBlocked.headers.get("retry-after")).toBe("60");
+    expect(sendLimit).toHaveBeenCalledOnce();
+    expect(prepare).not.toHaveBeenCalled();
+  });
+
   it("valida payload y rechaza consentimiento ausente o saltos de línea en campos simples", () => {
     expect(parseContactPayload({
       name: "  Ada   Lovelace ",
